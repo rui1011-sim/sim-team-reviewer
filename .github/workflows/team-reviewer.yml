@@ -1,0 +1,76 @@
+name: Team reviewer experiment
+
+# チームをレビュワーに指定する操作が、専用の App なしの GITHUB_TOKEN で通るかを確かめる。
+# matsuolab/quri の bump-open-quri.yml と同じ permissions で動かす。
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_gh:
+        description: 'gh pr edit --add-reviewer で試す PR 番号'
+        required: true
+        type: string
+      pr_rest:
+        description: 'REST API (team_reviewers) で試す PR 番号'
+        required: true
+        type: string
+      team:
+        description: 'チームの slug'
+        required: false
+        type: string
+        default: 'reviewers'
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  experiment:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ORG: ${{ github.repository_owner }}
+      TEAM: ${{ inputs.team }}
+      PR_GH: ${{ inputs.pr_gh }}
+      PR_REST: ${{ inputs.pr_rest }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: gh version
+        run: gh --version
+
+      - name: 'A: gh pr edit --add-reviewer org/team（quri の書き方と同じ）'
+        continue-on-error: true
+        run: |
+          set +e
+          gh pr edit "$PR_GH" --add-reviewer "${ORG}/${TEAM}"
+          echo "RESULT_A exit=$?"
+
+      - name: 'B: REST requested_reviewers に team_reviewers を渡す'
+        continue-on-error: true
+        run: |
+          set +e
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/pulls/${PR_REST}/requested_reviewers" \
+            -f "team_reviewers[]=${TEAM}" \
+            --jq '{requested_teams: [.requested_teams[].slug], requested_reviewers: [.requested_reviewers[].login]}'
+          echo "RESULT_B exit=$?"
+
+      - name: 'C: GITHUB_TOKEN で org のチームを読めるか'
+        continue-on-error: true
+        run: |
+          set +e
+          gh api "orgs/${ORG}/teams/${TEAM}" --jq '.slug'
+          echo "RESULT_C_rest exit=$?"
+          gh api graphql -f query='query($org:String!,$team:String!){organization(login:$org){team(slug:$team){id slug}}}' \
+            -f org="$ORG" -f team="$TEAM"
+          echo "RESULT_C_graphql exit=$?"
+
+      - name: 結果（各 PR に付いたレビュー依頼）
+        if: always()
+        run: |
+          for n in "$PR_GH" "$PR_REST"; do
+            echo "--- PR #${n}"
+            gh api "repos/${GITHUB_REPOSITORY}/pulls/${n}/requested_reviewers" \
+              --jq '{requested_teams: [.teams[].slug], requested_users: [.users[].login]}'
+          done
